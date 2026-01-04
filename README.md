@@ -1,6 +1,6 @@
 # FinAssist AI - Loan Application System
 
-A modern HTML/Python project utilizing Tailwind CSS and FastAPI for an AI-powered loan application system.
+A collaborative modern HTML/Python project utilizing Tailwind CSS and FastAPI for an AI-powered loan application system.
 
 ## 🚀 Features
 
@@ -88,5 +88,9 @@ This project uses **Tailwind CSS**.
 1.  **Chatbot**: Try applying for a loan via the chat interface.
 2.  **Admin Dashboard**: Log in (admin/admin123) and view analytics/applications.
 3.  **Real-Time Settings**: Go to Admin Settings, change the Interest Rate, and see it reflect on the Sanction Letter.
+
+## 👥 Contributors
+
+This project is a collaborative effort built for **EY Techathon 3.0**.
 
 Built for EY Techathon 3.0 🚀

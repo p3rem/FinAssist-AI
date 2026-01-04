@@ -324,19 +324,25 @@ def chat_endpoint(req: ChatRequest):
               (sid, "user", msg, datetime.now()))
     conn.commit()
     
+    # DEBUG LOGS
+    print(f"DEBUG: Chat Request - SID: {sid}, Msg: {msg}")
+    
     # 5.1 Load Session
     c.execute("SELECT * FROM sessions WHERE session_id = ?", (sid,))
     row = c.fetchone()
     
     if row:
+        print(f"DEBUG: Found Session. State: {row['state']}, Data: {row['data']}")
         session = { "state": row['state'], "data": json.loads(row['data']) }
     else:
+        print("DEBUG: New Session Created")
         # Start with collecting name
         session = { "state": "collect_name", "data": {} }
     
     # Handle Global Commands
     reset_keywords = ['restart', 'new app', 'start over', 'personal loan', 'home loan', 'business loan', 'check eligibility', 'hi', 'hello', 'hey']
     if any(k in msg.lower() for k in reset_keywords):
+        print("DEBUG: Global Reset Triggered")
         session = { "state": "collect_name", "data": {} }
         
     state = session["state"]
@@ -344,6 +350,7 @@ def chat_endpoint(req: ChatRequest):
 
     # Global Guard: Force Name Collection if missing (unless already collecting it)
     if 'name' not in data and state != "collect_name":
+        print("DEBUG: Global Guard Triggered! Resetting to collect_name because 'name' missing.")
         session['state'] = "collect_name"
         state = "collect_name"
     
@@ -354,30 +361,111 @@ def chat_endpoint(req: ChatRequest):
     # 5.2 State Machine (Agentic)
     # Refactored to let LLM handle dialogue and extraction
     
-    # Call LLM for Logic
-    ai_reply, extracted = LLMService.get_reply(msg, state, data)
+    # 5.2 State Machine
     
-    # Update Data with extracted fields
-    if extracted:
-        data.update(extracted)
-        
-        # State Transitions based on Data
-        if state == "collect_name" and 'name' in data:
-            session['state'] = "collect_basic"
-        elif state == "collect_basic" and 'amount' in data and 'income' in data:
-             session['state'] = "kyc"
-        elif state == "kyc" and 'pan' in data and 'dob' in data:
-             session['start'] = "underwriting"
-             
-        session['data'] = data
-        
-        # If the LLM successfully extracted data, we force an update
-        c.execute("UPDATE sessions SET state = ?, data = ?, updated_at = ? WHERE session_id = ?",
-                  (session['state'], json.dumps(data), datetime.now(), sid))
-        conn.commit()
+    # 1. Global Conversational Handlers (Hi, Help, Thanks)
+    conv_reply = get_conversational_reply(msg, state)
+    if conv_reply:
+         reply = conv_reply
+    else: 
+        # 2. Sequential Logic
+        if state == "collect_name":
+            # Assume any non-command input is the name
+            # Simple validation: Name should be at least 3 chars
+            if len(msg) < 3:
+                reply = "Please enter your full name (minimum 3 characters)."
+            else:
+                session['data']['name'] = msg
+                session['state'] = "collect_basic"
+                reply = f"Nice to meet you, {msg}! To check your loan eligibility, I need a few details.\n\nFirst, how much **Loan Amount** are you looking for?"
 
-    reply = ai_reply
-    
+        elif state == "collect_basic":
+            # Check what we are missing
+            if 'amount' not in data:
+                amt = parse_amount(msg)
+                if amt:
+                    session['data']['amount'] = amt
+                    reply = "Got it. And what is your monthly **Income**?"
+                else:
+                    reply = "I didn't catch the amount. Please enter a valid number (e.g., 5 Lakhs, 50000)."
+            
+            elif 'income' not in data:
+                inc = parse_income(msg)
+                if inc:
+                    session['data']['income'] = inc
+                    reply = "Thanks. Lastly, what is your current **Credit Score**? (approx is fine)"
+                else:
+                    reply = "Please enter your monthly income in digits (e.g., 50000)."
+            
+            elif 'score' not in data:
+                scr = parse_score(msg)
+                if scr:
+                    session['data']['score'] = scr
+                    session['state'] = "kyc"
+                    reply = "Great! We have your basic details.\n\nNow, please **Upload your PAN Card** (or type your PAN number) to proceed with KYC."
+                else:
+                     reply = "Please enter a valid 3-digit credit score (e.g., 750)."
+        
+        elif state == "kyc":
+             # Try to parse PAN/DOB if the user typed them instead of uploading
+             extracted_pan = parse_pan(msg)
+             if extracted_pan:
+                 session['data']['pan'] = extracted_pan
+                 reply = f"Thank you. I've noted your PAN: {extracted_pan}.\n\nPlease **Upload your PAN Card** image for verification or enter your Date of Birth (DD-MM-YYYY)."
+             
+             extracted_dob = parse_dob(msg)
+             if extracted_dob:
+                 session['data']['dob'] = extracted_dob
+                 
+             if 'pan' in session['data'] and 'dob' in session['data']:
+                 # Check/Ask for City
+                 if 'city' not in session['data']:
+                     city = get_city(msg)
+                     if city:
+                         session['data']['city'] = city
+                         session['state'] = "underwriting"
+                         reply = "Thanks! Details verified. analyzing your eligibility now..."
+                         # Trigger Underwriting immediately or let next loop handle it
+                     else:
+                          reply = "One last thing: Which **City** do you live in?"
+                 else:
+                     session['state'] = "underwriting"
+
+        elif state == "underwriting":
+            # Underwriting Logic
+            result = run_underwriting(data)
+            
+            # Create Application Record
+            app_id = str(uuid.uuid4())[:8]
+            final_app = {
+                "app_id": app_id, 
+                "customer": data, 
+                "decision": result['decision'],
+                "details": result,
+                "status": "submitted",
+                "created_at": datetime.now().isoformat()
+            }
+            
+            c.execute("INSERT INTO applications (app_id, created_at, json_content) VALUES (?, ?, ?)",
+                      (app_id, datetime.now(), json.dumps(final_app)))
+            
+            # Clear Session
+            session['state'] = "collect_name" 
+            session['data'] = {}
+            
+            if result['decision'] == 'rejected':
+                 reply = f"❌ **Application Status: Not Approved**\n\nReason: {result['reason']}\n\n{result.get('advisory_plan','')}"
+            else:
+                 reply = f"🎉 **Congratulations! You are Eligible.**\n\n**Approved Amount:** ₹{result['sanctionedAmount']}\n**ROI:** {result['roi']}%\n\nYour application (ID: {app_id}) has been submitted to our officers for final sanction."
+
+        else:
+            reply = "I'm not sure how to help with that. Type 'restart' to begin a new application."
+
+    # Save Session State
+    c.execute("INSERT OR REPLACE INTO sessions (session_id, state, data, updated_at) VALUES (?, ?, ?, ?)",
+              (sid, session['state'], json.dumps(session['data']), datetime.now()))
+    conn.commit()
+
     # Save Assistant Reply
     c.execute("INSERT INTO chat_messages (session_id, sender, message, timestamp) VALUES (?, ?, ?, ?)",
                 (sid, "assistant", reply, datetime.now()))
