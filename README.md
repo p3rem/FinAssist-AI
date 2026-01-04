@@ -19,9 +19,8 @@ A collaborative modern HTML/Python project utilizing Tailwind CSS and FastAPI fo
 
 ### 1. Clone the Repository
 ```bash
-git clone https://github.com/Jit017/eytech.git
-cd eytech
-git checkout prem
+git clone https://github.com/p3rem/FinAssist-AI.git
+cd FinAssist-AI
 ```
 
 ### 2. Backend Setup (Python)
@@ -56,7 +55,7 @@ npm run dev
 ## 📁 Project Structure
 
 ```
-eytech/
+FinAssist-AI/
 ├── backend/           # Python FastAPI Server
 │   ├── main.py        # API Routes & Database Logic
 │   └── gemini_vision.py # OCR Logic
